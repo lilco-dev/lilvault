@@ -206,7 +206,11 @@ impl Vault {
     pub fn list(&self, path: &str) -> Result<Vec<Entry>, Error> {
         validate_path(path, true)?;
         self.check_available()?;
-        let dir = open_beneath(&self.root, if path.is_empty() { "." } else { path }, true)?;
+        let dir = match open_beneath(&self.root, if path.is_empty() { "." } else { path }, true) {
+            Ok(dir) => dir,
+            Err(Error::NotFound) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
         let mut entries = Dir::read_from(&dir).map_err(|e| error::io(e.into()))?;
         let mut result = Vec::new();
         let mut scanned = 0;
@@ -359,6 +363,27 @@ impl Vault {
         self.write_inner(path, content, condition, || {})
     }
 
+    /// Write-only parent walk: creates missing directories (0o700) one
+    /// component at a time. Each step re-validates with open_beneath, so a
+    /// symlink swapped in is still rejected. The caller holds the writes lock.
+    fn open_or_create_parents(&self, parent: &str) -> Result<File, Error> {
+        let mut dir = open_beneath(&self.root, ".", true)?;
+        for component in parent.split('/').filter(|c| !c.is_empty()) {
+            match open_beneath(&dir, component, true) {
+                Ok(child) => dir = child,
+                Err(Error::NotFound) => {
+                    match fs::mkdirat(&dir, component, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
+                        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                        Err(error) => return Err(error::io(error.into())),
+                    }
+                    dir = open_beneath(&dir, component, true)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(dir)
+    }
+
     fn write_inner(
         &self,
         path: &str,
@@ -374,11 +399,7 @@ impl Vault {
         let _guard = self.writes.lock().map_err(|_| Error::Unavailable)?;
         self.check_available()?;
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let dir = open_beneath(
-            &self.root,
-            if parent.is_empty() { "." } else { parent },
-            true,
-        )?;
+        let dir = self.open_or_create_parents(parent)?;
         condition.check(&current_revision(&dir, name)?)?;
         let mut temp = None;
         for _ in 0..32 {
@@ -464,6 +485,46 @@ mod tests {
     }
 
     #[test]
+    fn write_creates_missing_parents_and_missing_list_is_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Vault::open(root.path()).unwrap();
+        assert!(vault.list("missing").unwrap().is_empty());
+        assert!(vault.list("missing/deeper").unwrap().is_empty());
+        assert!(matches!(vault.read("a/b/note.md"), Err(Error::NotFound)));
+        vault
+            .write("a/b/note.md", "nested", &Condition::Create)
+            .unwrap();
+        assert_eq!(vault.read("a/b/note.md").unwrap().content, "nested");
+        let entries = vault.list("a/b").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "a/b/note.md");
+        let entries = vault.list("a").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "a/b");
+        assert_eq!(entries[0].kind, "directory");
+        // Existing parents are reused, not recreated.
+        vault
+            .write("a/b/second.md", "two", &Condition::Create)
+            .unwrap();
+        assert_eq!(vault.list("a/b").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn write_through_a_symlinked_parent_is_rejected() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), root.path().join("link")).unwrap();
+        let vault = Vault::open(root.path()).unwrap();
+        assert!(matches!(
+            vault.write("link/note.md", "escape", &Condition::Create),
+            Err(Error::BadPath)
+        ));
+        assert!(matches!(vault.list("link"), Err(Error::BadPath)));
+        assert!(!outside.path().join("note.md").exists());
+    }
+
+    #[test]
     fn directory_symlink_swaps_cannot_redirect_reads_or_writes() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
@@ -479,10 +540,17 @@ mod tests {
         let swapper = std::thread::spawn(move || {
             for _ in 0..400 {
                 std::fs::rename(&parent, &parked).unwrap();
-                symlink(&outside_path, &parent).unwrap();
+                // mkdir-on-write recreates `parent` as a real directory when a
+                // vault write lands in a gap; clear it so the swap can proceed.
+                while let Err(error) = symlink(&outside_path, &parent) {
+                    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+                    std::fs::remove_dir_all(&parent).unwrap();
+                }
                 std::thread::yield_now();
                 std::fs::remove_file(&parent).unwrap();
-                std::fs::rename(&parked, &parent).unwrap();
+                while std::fs::rename(&parked, &parent).is_err() {
+                    std::fs::remove_dir_all(&parent).unwrap();
+                }
             }
         });
         for _ in 0..200 {

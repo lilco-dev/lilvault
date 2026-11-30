@@ -23,9 +23,9 @@ This is an illustrative hostname, not a provisioned endpoint. Wildcards, URLs, a
 | Tool | Arguments | Structured result |
 |---|---|---|
 | `list_vaults` | `{}` | `vaults`: authorized IDs and `read`/`read-write` access |
-| `list_files` | `vault_id`, optional `path` (root by default: omit `path` or pass an empty string; `"/"` is rejected) | `files`: immediate visible Markdown files/directories, path/type/size |
+| `list_files` | `vault_id`, optional `path` (root by default: omit `path` or pass an empty string; `"/"` is rejected) | `files`: immediate visible Markdown files/directories, path/type/size; a nonexistent directory lists empty |
 | `read_file` | `vault_id`, `path` | `content`, unquoted SHA-256 `revision` |
-| `write_file` | `vault_id`, `path`, `content`, **either** `create_only: true` **or** `expected_revision` | `revision`, `local_write: true`, `cloud_sync: "unknown"` |
+| `write_file` | `vault_id`, `path`, `content`, **either** `create_only: true` **or** `expected_revision`; missing parent directories are created | `revision`, `local_write: true`, `cloud_sync: "unknown"` |
 | `delete_file` | `vault_id`, `path`, `expected_revision` | `deleted: true`, `cloud_sync: "unknown"` |
 | `search_files` | `vault_id`, `query`, optional `limit` (default 20, max 100) | `matches`: note `path` plus lowercased `snippet` (empty for filename-only matches) |
 | `get_vault_status` | `vault_id` | `vault_id`, `access`, `local_available`, `sync: "unknown"` — the gateway cannot observe cloud/sync state |

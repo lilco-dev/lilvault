@@ -269,6 +269,65 @@ async fn tools_create_list_read_update_and_reject_blind_stale_or_unsafe_writes()
 }
 
 #[tokio::test]
+async fn nested_write_creates_parents_and_missing_directories_list_empty() {
+    let f = Fixture::new();
+    // A nonexistent directory lists empty, not not_found.
+    let value = f
+        .call(
+            WRITER,
+            "list_files",
+            json!({"vault_id":"a","path":"missing"}),
+        )
+        .await;
+    assert_ne!(value["result"]["isError"], true);
+    assert_eq!(tool_result(&value)["files"], json!([]));
+    // Reading a missing note is still not_found.
+    let value = f
+        .call(
+            WRITER,
+            "read_file",
+            json!({"vault_id":"a","path":"deep/nest/note.md"}),
+        )
+        .await;
+    assert_eq!(tool_result(&value)["error"]["code"], "not_found");
+    // A nested write creates every missing parent directory.
+    let value = f
+        .call(
+            WRITER,
+            "write_file",
+            json!({"vault_id":"a","path":"deep/nest/note.md","content":"nested","create_only":true}),
+        )
+        .await;
+    assert_ne!(value["result"]["isError"], true);
+    let value = f
+        .call(
+            WRITER,
+            "list_files",
+            json!({"vault_id":"a","path":"deep/nest"}),
+        )
+        .await;
+    assert_eq!(
+        tool_result(&value)["files"],
+        json!([{"path":"deep/nest/note.md","type":"file","size":6}])
+    );
+    let value = f
+        .call(WRITER, "list_files", json!({"vault_id":"a","path":"deep"}))
+        .await;
+    assert_eq!(
+        tool_result(&value)["files"],
+        json!([{"path":"deep/nest","type":"directory","size":0}])
+    );
+    let value = f
+        .call(
+            WRITER,
+            "read_file",
+            json!({"vault_id":"a","path":"deep/nest/note.md"}),
+        )
+        .await;
+    assert_eq!(tool_result(&value)["content"], "nested");
+}
+
+#[tokio::test]
 async fn mcp_rejects_browser_origins_and_unapproved_hosts() {
     let f = Fixture::new();
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
