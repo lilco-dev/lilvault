@@ -236,6 +236,53 @@ async fn create_read_and_revision_update_use_content_hashes() {
 }
 
 #[tokio::test]
+async fn write_creates_missing_parents_and_missing_directories_list_empty() {
+    let h = Harness::new();
+    // A nonexistent directory lists empty, not not_found.
+    let value = json(h.get("/v1/vaults/a/files?path=missing", WRITER).await).await;
+    assert_eq!(value["files"], serde_json::json!([]));
+    // Reading a missing note is still not_found.
+    let r = h.get("/v1/vaults/a/files/deep/nest/note.md", WRITER).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // A nested write creates every missing parent directory.
+    let r = h
+        .put(
+            "/v1/vaults/a/files/deep/nest/note.md",
+            WRITER,
+            ("if-none-match", "*"),
+            "nested",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let value = json(h.get("/v1/vaults/a/files?path=deep/nest", WRITER).await).await;
+    assert_eq!(
+        value["files"],
+        serde_json::json!([{"path":"deep/nest/note.md","type":"file","size":6}])
+    );
+    let value = json(h.get("/v1/vaults/a/files?path=deep", WRITER).await).await;
+    assert_eq!(
+        value["files"],
+        serde_json::json!([{"path":"deep/nest","type":"directory","size":0}])
+    );
+    // A symlinked parent component is still rejected, not created through.
+    symlink(h.root.path().join("b"), h.root.path().join("a/escape")).unwrap();
+    let r = h
+        .put(
+            "/v1/vaults/a/files/escape/note.md",
+            WRITER,
+            ("if-none-match", "*"),
+            "escape",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(r).await["error"]["code"], "invalid_path");
+    assert_eq!(
+        fs::read_to_string(h.root.path().join("b/note.md")).unwrap(),
+        "private b"
+    );
+}
+
+#[tokio::test]
 async fn preconditions_are_required_and_strict() {
     let h = Harness::new();
     let path = "/v1/vaults/a/files/new.md";
