@@ -1,5 +1,6 @@
 use crate::{
     MAX_FILE_BYTES,
+    base::Query as BaseQuery,
     error::Error,
     service::{Agent, Service, work},
     vault::{Condition, valid_revision},
@@ -30,6 +31,7 @@ pub fn router(service: Arc<Service>) -> Router {
         .route("/vaults", get(vaults))
         .route("/vaults/{vault}/status", get(status))
         .route("/vaults/{vault}/search", get(search))
+        .route("/vaults/{vault}/base", get(query_base))
         .route("/vaults/{vault}/files", get(list))
         .route(
             "/vaults/{vault}/files/{*path}",
@@ -140,11 +142,16 @@ async fn read(
     path: FilePath,
 ) -> Result<Response, Error> {
     let Path((vault, path)) = path.map_err(|_| Error::BadPath)?;
+    let is_base = path.ends_with(".base");
     let note = work(move || service.read(&agent, &vault, &path)).await?;
     let mut response = note.content.into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static("text/markdown; charset=utf-8"),
+        HeaderValue::from_static(if is_base {
+            "application/yaml; charset=utf-8"
+        } else {
+            "text/markdown; charset=utf-8"
+        }),
     );
     response.headers_mut().insert(
         header::ETAG,
@@ -216,6 +223,39 @@ async fn search(
     }
     let matches = work(move || service.search(&agent, &vault, &query.q, limit)).await?;
     Ok(Json(json!({"matches":matches})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaseQueryParams {
+    path: String,
+    view: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    cursor: Option<String>,
+    #[serde(default)]
+    include_properties: bool,
+}
+
+async fn query_base(
+    State(service): State<Arc<Service>>,
+    Extension(agent): Extension<Agent>,
+    vault: Result<Path<String>, PathRejection>,
+    query: Result<Query<BaseQueryParams>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, Error> {
+    let Path(vault) = vault.map_err(|_| Error::BadPath)?;
+    let Query(query) = query.map_err(|_| Error::BadRequest)?;
+    let query = BaseQuery {
+        path: query.path,
+        view: query.view,
+        limit: query.limit.unwrap_or(100),
+        cursor: query.cursor,
+        include_properties: query.include_properties,
+    };
+    let result = work(move || service.query_base(&agent, &vault, &query)).await?;
+    Ok(Json(
+        serde_json::to_value(result).map_err(|_| Error::Unavailable)?,
+    ))
 }
 
 async fn delete(

@@ -156,6 +156,7 @@ async fn sdk_handshake_and_discovery_are_authenticated_and_stateless() {
             "get_vault_status",
             "list_files",
             "list_vaults",
+            "query_base",
             "read_file",
             "search_files",
             "write_file"
@@ -425,7 +426,7 @@ async fn real_sdk_client_initializes_and_calls_tools_over_http() {
     .unwrap()
     .unwrap();
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     let value=client.call_tool(CallToolRequestParams::new("write_file").with_arguments(json!({"vault_id":"a","path":"sdk.md","content":"created by official SDK client","create_only":true}).as_object().unwrap().clone())).await.unwrap();
     assert_ne!(value.is_error, Some(true));
     assert_eq!(
@@ -507,6 +508,41 @@ async fn delete_search_and_status_share_the_core_rules() {
         )
         .await;
     assert_eq!(tool_result(&value)["matches"].as_array().unwrap().len(), 1);
+
+    // Bases are queryable by read-only agents through the same core ACL.
+    fs::write(
+        f.root.path().join("a/Literature.base"),
+        "views:\n  - name: All\n    order: [title]\n",
+    )
+    .unwrap();
+    fs::write(
+        f.root.path().join("a/reference.md"),
+        "---\ntitle: Reference\n---\n",
+    )
+    .unwrap();
+    let value = f
+        .call(
+            READER,
+            "query_base",
+            json!({"vault_id":"a","path":"Literature.base"}),
+        )
+        .await;
+    let reference = tool_result(&value)["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["path"] == "reference.md")
+        .unwrap();
+    assert_eq!(reference["values"]["title"], "Reference");
+    assert_eq!(tool_result(&value)["index"]["state"], "scan");
+    let value = f
+        .call(
+            WRITER,
+            "query_base",
+            json!({"vault_id":"b","path":"Literature.base"}),
+        )
+        .await;
+    assert_eq!(tool_result(&value)["error"]["code"], "not_found");
 
     // Delete requires the exact revision and enforces read-write access.
     let note = f
