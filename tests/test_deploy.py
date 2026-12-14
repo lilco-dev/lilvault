@@ -185,7 +185,8 @@ class ImageTests(unittest.TestCase):
             context = Path(temporary)
             shutil.copyfile(ROOT / ".dockerignore", context / ".dockerignore")
             for name in ["Cargo.toml", "Cargo.lock", "src/main.rs", "src/vault.rs",
-                         "deploy/initialize.sh", "deploy/add-agent.sh", "deploy/sync-entrypoint.sh",
+                         "src/base/mod.rs", "src/base/private.json", "deploy/initialize.sh",
+                         "deploy/add-agent.sh", "deploy/sync-entrypoint.sh",
                          "deploy/sync-supervisor.mjs", "deploy/.env", "src/private.json",
                          "vaults/note.md"]:
                 path = context / name
@@ -194,11 +195,13 @@ class ImageTests(unittest.TestCase):
             dockerfile = context / "Dockerfile"
             dockerfile.write_text("FROM " + self.gateway_image + "\nUSER 0:0\nCOPY . /probe/\n"
                                   "RUN test -f /probe/src/main.rs && test -f /probe/src/vault.rs "
+                                  "&& test -f /probe/src/base/mod.rs "
                                   "&& test -f /probe/deploy/initialize.sh "
                                   "&& test -f /probe/deploy/add-agent.sh "
                                   "&& test -f /probe/deploy/sync-entrypoint.sh "
                                   "&& test -f /probe/deploy/sync-supervisor.mjs "
                                   "&& test ! -e /probe/deploy/.env && test ! -e /probe/src/private.json "
+                                  "&& test ! -e /probe/src/base/private.json "
                                   "&& test ! -e /probe/vaults\n")
             image = self.prefix + "-context"
             try:
