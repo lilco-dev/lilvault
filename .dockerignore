@@ -6,6 +6,7 @@
 src/**
 !src/*.rs
 !src/base/
+src/base/*
 !src/base/*.rs
 !deploy/
 deploy/**
