@@ -658,6 +658,216 @@ async fn search_finds_filenames_and_content_within_authorized_vault() {
 }
 
 #[tokio::test]
+async fn bases_are_first_class_files_and_query_frontmatter() {
+    let h = Harness::new();
+    // Representative formulas and view syntax from BibLib's published Literature.base.
+    let base = r#"filters:
+  and:
+    - file.hasTag("literature_note")
+formulas:
+  firstAuthor: 'if(author && list(author).length > 0, list(author)[0].family, "Unknown")'
+  authorsShort: 'if(!author || list(author).length == 0, "Unknown", if(list(author).length == 1, list(author)[0].family, list(author)[0].family + " et al."))'
+  pubYear: 'if(year, year, if(issued && issued["date-parts"] && list(issued["date-parts"]).length > 0, list(issued["date-parts"])[0][0], "n.d."))'
+  venue: 'if(container-title, container-title, if(publisher, publisher, ""))'
+  yearsOld: 'if(year, (number(today().format("YYYY")) - number(year)), null)'
+summaries:
+  total: count()
+views:
+  - type: table
+    name: All References
+    order: [formula.authorsShort, formula.pubYear, formula.venue, title, DOI]
+    sort:
+      - property: formula.pubYear
+        direction: DESC
+      - property: formula.firstAuthor
+        direction: ASC
+    groupBy: type
+"#;
+    fs::write(h.root.path().join("a/Literature.base"), base).unwrap();
+    fs::write(
+        h.root.path().join("a/folder/smith.md"),
+        r#"---
+title: Example Article
+container-title: Journal of Examples
+DOI: 10.1234/example
+tags: [literature_note]
+author:
+  - family: Smith
+    given: Alice
+  - family: Jones
+    given: Bob
+issued:
+  date-parts: [[2023, 6, 15]]
+---
+Notes.
+"#,
+    )
+    .unwrap();
+    fs::write(
+        h.root.path().join("a/folder/jones.md"),
+        r#"---
+title: Earlier Article
+tags: [literature_note]
+author:
+  - family: Jones
+issued:
+  date-parts: [[2022]]
+---
+Notes.
+"#,
+    )
+    .unwrap();
+    fs::write(
+        h.root.path().join("a/folder/broken.md"),
+        "---\ntitle: [broken\n---\n",
+    )
+    .unwrap();
+
+    let listed = json(h.get("/v1/vaults/a/files", WRITER).await).await;
+    assert!(
+        listed["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "Literature.base")
+    );
+    let read = h.get("/v1/vaults/a/files/Literature.base", WRITER).await;
+    assert_eq!(
+        read.headers()["content-type"],
+        "application/yaml; charset=utf-8"
+    );
+    assert_eq!(body(read).await, base.as_bytes());
+    let matches = json(h.get("/v1/vaults/a/search?q=authorsShort", WRITER).await).await;
+    assert_eq!(matches["matches"][0]["path"], "Literature.base");
+
+    let invalid = h
+        .put(
+            "/v1/vaults/a/files/Invalid.base",
+            WRITER,
+            ("if-none-match", "*"),
+            "- not\n- a mapping\n",
+        )
+        .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert!(!h.root.path().join("a/Invalid.base").exists());
+    let valid = h
+        .put(
+            "/v1/vaults/a/files/Valid.base",
+            WRITER,
+            ("if-none-match", "*"),
+            "views:\n  - name: Test\n",
+        )
+        .await;
+    assert_eq!(valid.status(), StatusCode::CREATED);
+
+    let first = json(
+        h.get(
+            "/v1/vaults/a/base?path=Literature.base&view=All%20References&limit=1&include_properties=true",
+            READER,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(first["base"], "Literature.base");
+    assert_eq!(first["view"], "All References");
+    assert_eq!(first["rows"][0]["path"], "folder/smith.md");
+    assert_eq!(
+        first["rows"][0]["values"]["formula.authorsShort"],
+        "Smith et al."
+    );
+    assert_eq!(first["rows"][0]["values"]["formula.pubYear"], 2023.0);
+    assert_eq!(
+        first["rows"][0]["values"]["formula.venue"],
+        "Journal of Examples"
+    );
+    assert_eq!(first["rows"][0]["properties"]["DOI"], "10.1234/example");
+    assert_eq!(first["skipped"]["count"], 1);
+    assert_eq!(
+        first["skipped"]["paths"],
+        serde_json::json!(["folder/broken.md"])
+    );
+    assert_eq!(first["index"]["state"], "scan");
+    assert!(
+        first["unsupported"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("groupBy"))
+    );
+    assert!(
+        first["unsupported"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("summaries"))
+    );
+    assert!(
+        first["unsupported"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("function:today"))
+    );
+    assert!(
+        first["unsupported"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("method:format"))
+    );
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let second = json(
+        h.get(
+            &format!("/v1/vaults/a/base?path=Literature.base&view=All%20References&limit=1&cursor={cursor}"),
+            READER,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(second["rows"][0]["path"], "folder/jones.md");
+    assert!(second["next_cursor"].is_null());
+    assert!(second["rows"][0].get("properties").is_none());
+    for uri in [
+        "/v1/vaults/a/base?path=note.md",
+        "/v1/vaults/a/base?path=Literature.base&limit=0",
+        "/v1/vaults/a/base?path=Literature.base&limit=501",
+        "/v1/vaults/a/base?path=Literature.base&view=Missing",
+        "/v1/vaults/a/base?path=Literature.base&cursor=not-hex",
+        "/v1/vaults/a/base?path=Literature.base&extra=true",
+    ] {
+        assert_eq!(
+            h.get(uri, READER).await.status(),
+            StatusCode::BAD_REQUEST,
+            "{uri}"
+        );
+    }
+
+    fs::create_dir(h.root.path().join("a/large")).unwrap();
+    let large_value = "x".repeat(60_000);
+    for index in 0..36 {
+        fs::write(
+            h.root.path().join(format!("a/large/{index}.md")),
+            format!("---\nblob: '{large_value}'\n---\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        h.root.path().join("a/Large.base"),
+        "filters: \"file.inFolder('large')\"\nviews:\n  - name: All\n    order: [blob]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        h.get("/v1/vaults/a/base?path=Large.base", READER)
+            .await
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    assert_eq!(
+        h.get("/v1/vaults/b/base?path=Literature.base", WRITER)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn status_reports_local_availability_and_unknown_sync() {
     let h = Harness::new();
     let value = json(h.get("/v1/vaults/a/status", WRITER).await).await;

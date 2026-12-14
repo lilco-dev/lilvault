@@ -1,4 +1,5 @@
 use crate::{
+    base::{Query, QueryResult},
     config::{Config, ConfigError},
     error::{self, Error},
     vault::{Condition, Entry, Match, Note, Vault},
@@ -634,6 +635,10 @@ impl Service {
         limit: usize,
     ) -> Result<Vec<Match>, Error> {
         self.vault(agent, id, false)?.search(query, limit)
+    }
+    pub fn query_base(&self, agent: &Agent, id: &str, query: &Query) -> Result<QueryResult, Error> {
+        let vault = self.vault(agent, id, false)?;
+        crate::base::query(&vault, query)
     }
     pub fn status(&self, agent: &Agent, id: &str) -> Result<VaultStatus, Error> {
         let access = agent.permissions.get(id).ok_or(Error::NotFound)?;

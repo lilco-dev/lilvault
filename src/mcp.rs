@@ -1,5 +1,6 @@
 use crate::{
     MAX_FILE_BYTES,
+    base::Query,
     error::Error,
     service::{Agent, Service, work},
     vault::{Condition, valid_revision},
@@ -69,6 +70,19 @@ struct SearchFiles {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct QueryBase {
+    vault_id: String,
+    path: String,
+    view: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    cursor: Option<String>,
+    #[serde(default)]
+    include_properties: bool,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct VaultId {
     vault_id: String,
 }
@@ -115,7 +129,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "List immediate visible directories and Markdown notes. Omit path for the vault root."
+        description = "List immediate visible directories, Markdown notes, and Obsidian Bases files. Omit path for the vault root."
     )]
     async fn list_files(
         &self,
@@ -135,7 +149,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Read a UTF-8 Markdown note and its SHA-256 revision. Paths are relative to the authorized vault."
+        description = "Read a UTF-8 Markdown note or Obsidian Bases file and its SHA-256 revision. Paths are relative to the authorized vault."
     )]
     async fn read_file(
         &self,
@@ -148,7 +162,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Write Markdown locally, not a cloud acknowledgment. Supply create_only=true OR the exact expected_revision from a read; blind overwrite is forbidden."
+        description = "Write a Markdown note or Obsidian Bases file locally, not a cloud acknowledgment. Bases writes must be valid YAML mappings. Supply create_only=true OR the exact expected_revision from a read; blind overwrite is forbidden."
     )]
     async fn write_file(
         &self,
@@ -173,7 +187,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Delete a Markdown note by exact revision; re-read after external syncs first. Local deletion only, not a cloud acknowledgment."
+        description = "Delete a Markdown note or Obsidian Bases file by exact revision; re-read after external syncs first. Local deletion only, not a cloud acknowledgment."
     )]
     async fn delete_file(
         &self,
@@ -201,7 +215,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Case-insensitive search across authorized note paths and content; returns matching paths with a lowercased content snippet (empty for filename-only matches). Bounded scan, default 20 results."
+        description = "Case-insensitive search across authorized Markdown and Bases paths and content; returns matching paths with a lowercased content snippet (empty for filename-only matches). Bounded scan, default 20 results."
     )]
     async fn search_files(
         &self,
@@ -225,6 +239,26 @@ impl Mcp {
     }
 
     #[tool(
+        description = "Evaluate an Obsidian Bases file over note frontmatter. Supports bounded filters, formulas, sorting, and cursor pagination; unsupported Bases features are reported explicitly."
+    )]
+    async fn query_base(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<QueryBase>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let agent = agent(&ctx)?;
+        let query = Query {
+            path: args.path,
+            view: args.view,
+            limit: args.limit.unwrap_or(100),
+            cursor: args.cursor,
+            include_properties: args.include_properties,
+        };
+        let service = self.service.clone();
+        result(work(move || service.query_base(&agent, &args.vault_id, &query)).await)
+    }
+
+    #[tool(
         description = "Local availability and access level for one vault. Cloud/sync state is unobservable from the gateway and always reported unknown."
     )]
     async fn get_vault_status(
@@ -243,7 +277,7 @@ impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("lilvault", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Only authorized Markdown files are accessible. Write success is local, not Obsidian Sync acknowledgment. Use revision preconditions and do not assume cloud conflict-free writes.")
+            .with_instructions("Only authorized Markdown notes and Obsidian Bases files are accessible. Write success is local, not Obsidian Sync acknowledgment. Use revision preconditions and do not assume cloud conflict-free writes.")
     }
 }
 

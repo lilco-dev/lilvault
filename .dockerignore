@@ -4,8 +4,10 @@
 !Cargo.lock
 !src/
 src/**
-# shortcut: sources are flat; extend this allowlist when adding module folders.
 !src/*.rs
+!src/base/
+src/base/*
+!src/base/*.rs
 !deploy/
 deploy/**
 !deploy/initialize.sh

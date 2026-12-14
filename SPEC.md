@@ -143,7 +143,8 @@ Required tools:
 | `read_file` | `vault_id`, `path` | UTF-8 content, revision token |
 | `write_file` | `vault_id`, `path`, `content`, `expected_revision` OR create-only flag | new revision, local write result |
 | `delete_file` | `vault_id`, `path`, `expected_revision` | deletion result |
-| `search_files` | `vault_id`, `query`, optional `limit` | matching note paths and snippets |
+| `search_files` | `vault_id`, `query`, optional `limit` | matching Markdown/Bases paths and snippets |
+| `query_base` | `vault_id`, `.base` path, optional view/limit/cursor/properties | evaluated frontmatter rows plus unsupported/skipped/index metadata |
 | `get_vault_status` | `vault_id` | local availability, sync process state, last observed successful sync if measurable |
 
 `write_file` must require either a matching revision for updates or an explicit create-only condition; blind overwrite is prohibited. Errors should be structured, clear, and actionable. Keep tool descriptions concise and agent-friendly.
@@ -160,17 +161,18 @@ Version endpoints under `/v1`:
 - `GET /v1/vaults/{vault}/status`: sync/local status.
 - `GET /v1/vaults/{vault}/files?path=...`: directory listing.
 - `GET /v1/vaults/{vault}/files/{*path}`: read content, ETag header.
-- `PUT /v1/vaults/{vault}/files/{*path}`: Markdown write, conditional headers.
+- `PUT /v1/vaults/{vault}/files/{*path}`: Markdown/Bases write, conditional headers.
 - `DELETE /v1/vaults/{vault}/files/{*path}`: conditional deletion.
 - `GET /v1/vaults/{vault}/search?q=...`: search.
+- `GET /v1/vaults/{vault}/base?path=...`: scan-based Bases evaluation.
 
 Define unambiguous handling for path encoding and empty paths. API responses should use consistent JSON errors. For writes, require `If-None-Match: *` for creation or `If-Match` for replacement; return 428 for missing preconditions and 412 for mismatches. Return 403 for insufficient permission, 404 for nonexistent resources (without leaking unauthorized vault identities), 409 for detected sync conflicts, and 503 when vault is not safely writable.
 
-File content may be returned as `text/markdown` for REST reads with metadata in headers; MCP returns content and revision together. Document exact behavior in OpenAPI or README examples.
+File content may be returned as `text/markdown` or `application/yaml` for REST reads with metadata in headers; MCP returns content and revision together. Document exact behavior in OpenAPI or README examples.
 
 ## 10. Filesystem and concurrency rules
 
-- Only `.md` files may be created/modified/deleted in v0.1. Other regular files may be read in a future release; initial MCP `read_file` handles UTF-8 Markdown only.
+- The v0.1 surface was `.md`-only. The post-v0.1 Bases extension also permits lowercase `.base` files under the same path, hard-link, revision, atomic-write, and authorization rules. Bases writes are capped at 256 KiB and must parse as a YAML mapping.
 - Reject absolute paths, `..`, NUL, symlinks (including parent-directory symlinks), reserved internal files, and `.obsidian` access. Ensure path checks are safe against symlink TOCTOU races; use descriptor-relative safe operations where supported, or fail closed and document residual limitations.
 - Enforce file size limits (default 2 MiB for Markdown), maximum search results, and request timeouts.
 - Hash file bytes with SHA-256 for ETags/revision tokens. Do not rely solely on mtime.
@@ -181,7 +183,7 @@ File content may be returned as `text/markdown` for REST reads with metadata in 
 
 ## 11. Search
 
-Start with filename and content substring search across authorized Markdown notes. For a modest vault, a bounded filesystem scan is acceptable for the vertical slice. Add SQLite FTS5 after end-to-end sync works if needed. If indexed, rebuild or reconcile the index after external sync changes; index lag must not be misrepresented as authoritative freshness. Never index `.obsidian`, secrets, or disallowed paths. Search must enforce vault authorization before returning paths or snippets.
+Start with filename and content substring search across authorized Markdown notes and Bases files. For a modest vault, a bounded filesystem scan is acceptable for the vertical slice. Add SQLite FTS5 after end-to-end sync works if needed. If indexed, rebuild or reconcile the index after external sync changes; index lag must not be misrepresented as authoritative freshness. Never index `.obsidian`, secrets, or disallowed paths. Search must enforce vault authorization before returning paths or snippets.
 
 ## 12. Sync integration
 
@@ -234,11 +236,11 @@ The implementation agent may inspect the deployment host over SSH but must reque
 - Symlink and nested symlink rejection.
 - Vault authorization matrix, including read-only tokens.
 - ETag precondition handling and missing/stale revisions.
-- Markdown-only write restrictions and size limits.
+- Markdown/Bases extension restrictions, YAML validation, and size limits.
 - Consistent errors for REST and MCP.
 
 ### Integration tests
-- Start API against temporary vaults; create/read/update/delete notes.
+- Start API against temporary vaults; create/read/update/delete notes and Bases files; query a Base over nested frontmatter.
 - Two API clients racing to update the same revision: exactly one succeeds when both go through gateway.
 - Multiple vaults isolated from each other.
 - MCP handshake and tool calls with an actual MCP client.

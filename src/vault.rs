@@ -1,6 +1,7 @@
 use crate::{
     MAX_FILE_BYTES,
     error::{self, Error},
+    yaml::{self, BASE_BYTES},
 };
 use rustix::fs::{self, AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags};
 use serde::Serialize;
@@ -64,6 +65,14 @@ pub struct Match {
     pub snippet: String,
 }
 
+pub(crate) struct ScannedNote {
+    pub path: String,
+    pub note: Note,
+    pub size: u64,
+    pub ctime: i64,
+    pub mtime: i64,
+}
+
 const SEARCH_SCAN_LIMIT: usize = 10_000;
 const SEARCH_QUERY_LIMIT: usize = 256;
 
@@ -85,12 +94,15 @@ fn visible(component: &str) -> bool {
         && !component.chars().any(char::is_control)
 }
 
+fn supported_file(path: &str) -> bool {
+    path.ends_with(".md") || path.ends_with(".base")
+}
+
 pub fn validate_path(path: &str, directory: bool) -> Result<(), Error> {
     if directory && path.is_empty() {
         return Ok(());
     }
-    if path.len() > 1024 || !path.split('/').all(visible) || (!directory && !path.ends_with(".md"))
-    {
+    if path.len() > 1024 || !path.split('/').all(visible) || (!directory && !supported_file(path)) {
         return Err(Error::BadPath);
     }
     Ok(())
@@ -233,7 +245,7 @@ impl Vault {
             };
             let kind = match FileType::from_raw_mode(stat.st_mode) {
                 FileType::Directory => "directory",
-                FileType::RegularFile if name.ends_with(".md") && stat.st_nlink == 1 => "file",
+                FileType::RegularFile if supported_file(name) && stat.st_nlink == 1 => "file",
                 _ => continue,
             };
             let child = if path.is_empty() {
@@ -325,7 +337,7 @@ impl Vault {
                     let child_dir = open_beneath(dir, name, true)?;
                     Self::search_dir(&child_dir, &child, needle, limit, results, scanned)?;
                 }
-                FileType::RegularFile if name.ends_with(".md") && stat.st_nlink == 1 => {
+                FileType::RegularFile if supported_file(name) && stat.st_nlink == 1 => {
                     if results.len() >= limit {
                         return Ok(());
                     }
@@ -363,6 +375,67 @@ impl Vault {
         self.write_inner(path, content, condition, || {})
     }
 
+    pub(crate) fn walk_notes(
+        &self,
+        visit: &mut impl FnMut(ScannedNote) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.check_available()?;
+        let mut scanned = 0;
+        Self::walk_note_dir(&self.root, "", visit, &mut scanned)
+    }
+
+    fn walk_note_dir(
+        dir: &File,
+        prefix: &str,
+        visit: &mut impl FnMut(ScannedNote) -> Result<(), Error>,
+        scanned: &mut usize,
+    ) -> Result<(), Error> {
+        let mut entries = Dir::read_from(dir).map_err(|e| error::io(e.into()))?;
+        while let Some(entry) = entries.read() {
+            *scanned += 1;
+            if *scanned > SEARCH_SCAN_LIMIT {
+                return Err(Error::TooLarge);
+            }
+            let entry = entry.map_err(|e| error::io(e.into()))?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if !visible(name) {
+                continue;
+            }
+            let stat = match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(error) => return Err(error::io(error.into())),
+            };
+            let path = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory => {
+                    let child = open_beneath(dir, name, true)?;
+                    Self::walk_note_dir(&child, &path, visit, scanned)?;
+                }
+                FileType::RegularFile if name.ends_with(".md") && stat.st_nlink == 1 => {
+                    let Ok(note) = read_at(dir, name) else {
+                        continue;
+                    };
+                    visit(ScannedNote {
+                        path,
+                        note,
+                        size: stat.st_size.max(0) as u64,
+                        ctime: stat.st_ctime,
+                        mtime: stat.st_mtime,
+                    })?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Write-only parent walk: creates missing directories (0o700) one
     /// component at a time. Each step re-validates with open_beneath, so a
     /// symlink swapped in is still rejected. The caller holds the writes lock.
@@ -392,8 +465,11 @@ impl Vault {
         before_commit: impl FnOnce(),
     ) -> Result<String, Error> {
         validate_path(path, false)?;
-        if content.len() > MAX_FILE_BYTES {
+        if content.len() > MAX_FILE_BYTES || path.ends_with(".base") && content.len() > BASE_BYTES {
             return Err(Error::TooLarge);
+        }
+        if path.ends_with(".base") && yaml::mapping(content, BASE_BYTES).is_err() {
+            return Err(Error::BadRequest);
         }
         // A per-vault lock is intentionally simpler than a growing per-path lock table.
         let _guard = self.writes.lock().map_err(|_| Error::Unavailable)?;

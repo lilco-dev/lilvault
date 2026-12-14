@@ -2,11 +2,12 @@
 
 A self-hostable gateway that exposes your existing Obsidian Sync vaults to AI agents over MCP (Streamable HTTP), with a small REST API for diagnostics and automation. Agents never need Obsidian installed or a local vault copy.
 
-**Status: feature-complete for v0.1 — all seven MCP tools, Docker deployment, and agent key management are implemented and covered by the test suite. Sync health monitoring and release packaging polish remain before a tagged 1.0.**
+**Status: feature-complete for v0.1, with initial Obsidian Bases support — all eight MCP tools, Docker deployment, and agent key management are implemented and covered by the test suite. Sync health monitoring and release packaging polish remain before a tagged 1.0.**
 
 ## What you get
 
-- **Seven MCP tools**: `list_vaults`, `list_files`, `read_file`, `write_file`, `delete_file`, `search_files`, `get_vault_status` — plus matching REST endpoints under `/v1` for debugging and automation.
+- **Eight MCP tools**: `list_vaults`, `list_files`, `read_file`, `write_file`, `delete_file`, `search_files`, `query_base`, `get_vault_status` — plus matching REST endpoints under `/v1` for debugging and automation.
+- **Obsidian Bases for agents**: `.base` files are first-class revisioned text artifacts, and `query_base` evaluates a bounded, documented subset of filters and formulas over note frontmatter without creating a second authoritative document store.
 - **Your vaults, unchanged**: one Sync container supervises one official Headless process per registered vault and restarts failed children with bounded backoff. Add another vault interactively without editing Compose or restarting the gateway.
 - **Official synchronization**: the Headless client syncs bidirectionally with your existing Obsidian Sync subscription. The gateway only reads and writes local files; it never reverse-engineers the sync protocol.
 - **Safe by default**: fail-closed configuration, vault-scoped bearer credentials, Linux descriptor-relative path operations (no traversal or symlink escapes), conditional writes and deletes with SHA-256 revision ETags, and size/deadline limits everywhere.
@@ -86,7 +87,7 @@ Use `./scripts/lilvault tools` or `./scripts/lilvault call <tool> '<json-args>'`
 ## Documentation
 
 - [Deployment guide](docs/PORTAINER.md): Docker/Portainer setup, storage permissions, image tags, agent keys, Obsidian login, upgrades, and recovery.
-- [MCP tools](docs/MCP.md): endpoint, authentication, all seven tools, input schemas, results, and limits.
+- [MCP tools](docs/MCP.md): endpoint, authentication, all eight tools, input schemas, results, and limits.
 - [REST API](docs/API.md): routes, configuration, filesystem guarantees, revisions, and errors.
 - [Command-line client](docs/CLI.md): call MCP tools from a shell without extra packages.
 - [Headless findings](docs/HEADLESS-FINDINGS.md): tested behavior of the official Obsidian client, including sync, restart, offline, and conflict observations.
